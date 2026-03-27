@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>푸드트럭 실시간 대기 시스템</title>
+    <style>
+        body { font-family: sans-serif; text-align: center; padding: 20px; background-color: #f4f4f4; }
+        .container { max-width: 400px; margin: 0 auto; background: white; padding: 25px; border-radius: 15px; box-shadow: 0 4px 15px rgba(0,0,0,0.1); }
+        input { padding: 12px; width: 80%; margin-bottom: 15px; border: 1px solid #ddd; border-radius: 8px; font-size: 16px; }
+        button { padding: 12px 20px; cursor: pointer; border: none; border-radius: 8px; font-weight: bold; margin: 5px; width: 90%; font-size: 16px; }
+        .btn-join { background-color: #4CAF50; color: white; }
+        .btn-cancel { background-color: #e74c3c; color: white; margin-top: 20px; }
+        .btn-complete { background-color: #3498db; color: white; }
+        #status { margin: 25px 0; }
+        .timer-box { font-size: 32px; font-weight: bold; color: #2c3e50; margin: 10px 0; }
+        .alert-box { color: #e67e22; font-weight: bold; min-height: 24px; margin-top: 10px; font-size: 18px; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <div id="inputScreen">
+        <h2>🚚 푸드트럭 대기 등록</h2>
+        <p style="font-size: 12px; color: #888;">* 한 사람당 한 번만 등록 가능합니다.</p>
+        <input type="text" id="nameInput" placeholder="이름을 입력하세요">
+        <button class="btn-join" id="joinBtn" onclick="joinQueue()">대기 등록하기</button>
+    </div>
+
+    <div id="queueScreen" style="display:none;">
+        <h2 id="userNameDisplay">님, 대기 중입니다.</h2>
+        <div style="color: #7f8c8d;">내 대기 순번: <span id="myOrder" style="font-weight:bold; color:#000;">0</span>번</div>
+        <div id="status">
+            <p>음식 수령까지 예상 시간</p>
+            <div class="timer-box" id="timer">00분 00초</div>
+        </div>
+        <div id="alertMsg" class="alert-box"></div>
+        <hr>
+        <button class="btn-complete" onclick="completeOrder()">주문 완료 (음식 받음)</button>
+        <button class="btn-cancel" onclick="cancelQueue()">예약 취소</button>
+    </div>
+</div>
+
+<script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
+    import { getDatabase, ref, push, onValue, remove, serverTimestamp, get } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-database.js";
+
+    const firebaseConfig = {
+        apiKey: "AIzaSyD1-K-AN1D2FcafUkU7q8IFldJxmSpTlX4",
+        authDomain: "ccccccc-ad9d1.firebaseapp.com",
+        databaseURL: "https://ccccccc-ad9d1-default-rtdb.asia-southeast1.firebasedatabase.app",
+        projectId: "ccccccc-ad9d1",
+        storageBucket: "ccccccc-ad9d1.firebasestorage.app",
+        messagingSenderId: "604230132552",
+        appId: "1:604230132552:web:ee5dc6754d7b8e69ef097d"
+    };
+
+    const app = initializeApp(firebaseConfig);
+    const db = getDatabase(app);
+    let myId = localStorage.getItem("myId");
+    let intervalId = null;
+
+    // 초기 체크: 이미 등록된 기기인지 확인
+    if (myId) {
+        startMonitoring();
+    }
+
+    window.joinQueue = async function() {
+        // 1. 중복 클릭 방지
+        const joinBtn = document.getElementById("joinBtn");
+        joinBtn.disabled = true;
+        joinBtn.innerText = "등록 중...";
+
+        const name = document.getElementById("nameInput").value.trim();
+        if (!name) {
+            alert("이름을 입력해 주세요!");
+            joinBtn.disabled = false;
+            joinBtn.innerText = "대기 등록하기";
+            return;
+        }
+
+        // 2. 기기당 1회 제한 체크 (로컬스토리지)
+        if (localStorage.getItem("myId")) {
+            alert("이미 대기 등록이 되어 있습니다.");
+            startMonitoring();
+            return;
+        }
+
+        // 3. 동일 이름 중복 등록 방지 (데이터베이스 조회)
+        const snapshot = await get(ref(db, 'waitingList'));
+        const currentData = snapshot.val();
+        if (currentData) {
+            const isDuplicate = Object.values(currentData).some(user => user.name === name);
+            if (isDuplicate) {
+                alert("이미 같은 이름으로 대기 중인 분이 있습니다. 성함 뒤에 숫자를 붙여주세요! (예: 김철수2)");
+                joinBtn.disabled = false;
+                joinBtn.innerText = "대기 등록하기";
+                return;
+            }
+        }
+
+        // 4. 등록 진행
+        try {
+            const listRef = ref(db, 'waitingList');
+            const newUserRef = push(listRef, {
+                name: name,
+                timestamp: serverTimestamp()
+            });
+
+            myId = newUserRef.key;
+            localStorage.setItem("myId", myId);
+            localStorage.setItem("myName", name);
+            startMonitoring();
+        } catch (e) {
+            alert("등록에 실패했습니다. 다시 시도해 주세요.");
+            joinBtn.disabled = false;
+        }
+    };
+
+    function startMonitoring() {
+        if (!myId) return;
+        const listRef = ref(db, 'waitingList');
+
+        onValue(listRef, (snapshot) => {
+            const data = snapshot.val();
+            
+            // 만약 서버에 내 ID가 없다면 (사장님이 지웠거나 취소된 경우)
+            if (!data || !data[myId]) {
+                resetUI();
+                return;
+            }
+
+            const list = Object.entries(data)
+                .map(([id, val]) => ({ id, ...val }))
+                .sort((a, b) => a.timestamp - b.timestamp);
+
+            const myIndex = list.findIndex(u => u.id === myId);
+
+            if (myIndex !== -1) {
+                const order = myIndex + 1;
+                document.getElementById("inputScreen").style.display = "none";
+                document.getElementById("queueScreen").style.display = "block";
+                document.getElementById("userNameDisplay").innerText = `${localStorage.getItem("myName")}님, 대기 중`;
+                document.getElementById("myOrder").innerText = order;
+
+                if (intervalId) clearInterval(intervalId);
+                runTimer(myIndex * 60); 
+            } else {
+                resetUI();
+            }
+        });
+    }
+
+    function runTimer(totalSeconds) {
+        let remaining = totalSeconds;
+        const updateHTML = () => {
+            if (remaining < 0) remaining = 0;
+            const mins = Math.floor(remaining / 60);
+            const secs = remaining % 60;
+            document.getElementById("timer").innerText = `${String(mins).padStart(2, '0')}분 ${String(secs).padStart(2, '0')}초`;
+
+            const alertBox = document.getElementById("alertMsg");
+            if (remaining <= 180 && remaining > 120) {
+                alertBox.innerText = "⚠️ 3분 남았습니다! 매장 앞으로 오세요.";
+            } else {
+                alertBox.innerText = "";
+            }
+        };
+
+        updateHTML();
+        intervalId = setInterval(() => {
+            if (remaining > 0) {
+                remaining--;
+                updateHTML();
+            }
+        }, 1000);
+    }
+
+    window.cancelQueue = function() {
+        if (confirm("정말 취소하시겠습니까?")) {
+            remove(ref(db, `waitingList/${myId}`));
+        }
+    };
+
+    window.completeOrder = function() {
+        remove(ref(db, `waitingList/${myId}`));
+        alert("맛있게 드세요!");
+    };
+
+    function resetUI() {
+        if (intervalId) clearInterval(intervalId);
+        myId = null;
+        localStorage.clear(); // 모든 저장 정보 초기화
+        document.getElementById("inputScreen").style.display = "block";
+        document.getElementById("queueScreen").style.display = "none";
+        document.getElementById("nameInput").value = "";
+        document.getElementById("joinBtn").disabled = false;
+        document.getElementById("joinBtn").innerText = "대기 등록하기";
+    }
+</script>
+</body>
+</html>
